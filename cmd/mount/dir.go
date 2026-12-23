@@ -159,6 +159,7 @@ func (d *Dir) Create(ctx context.Context, req *fuse.CreateRequest, resp *fuse.Cr
 	}
 	node = &File{file, d.fsys}
 	file.SetAux(d.fsys, node) // cache the FUSE node for later
+	resp.EntryValid = time.Duration(d.fsys.opt.AttrTimeout)
 	return node, &FileHandle{fh}, err
 }
 
