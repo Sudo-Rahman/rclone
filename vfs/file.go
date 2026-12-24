@@ -196,9 +196,9 @@ func (f *File) Node() Node {
 
 // renameDir - call when parent directory has been renamed
 func (f *File) renameDir(dPath string) {
-	f.mu.RLock()
+	f.mu.Lock()
 	f.dPath = dPath
-	f.mu.RUnlock()
+	f.mu.Unlock()
 }
 
 // applyPendingRename runs a previously set rename operation if there are no
@@ -357,7 +357,13 @@ func (f *File) activeWriters() int {
 //
 // It should be called with the lock held
 func (f *File) _roundModTime(modTime time.Time) time.Time {
-	precision := f.d.f.Precision()
+	return f.d.roundModTime(modTime)
+}
+
+// roundModTime rounds the time passed in to the Precision of the
+// underlying Fs
+func (d *Dir) roundModTime(modTime time.Time) time.Time {
+	precision := d.f.Precision()
 	if precision == fs.ModTimeNotSupported {
 		return modTime
 	}
@@ -370,6 +376,7 @@ func (f *File) _roundModTime(modTime time.Time) time.Time {
 func (f *File) ModTime() (modTime time.Time) {
 	f.mu.RLock()
 	d, o, pendingModTime, virtualModTime := f.d, f.o, f.pendingModTime, f.virtualModTime
+	filePath, cachePath := f._path(), f._cachePath()
 	f.mu.RUnlock()
 
 	// Set the virtual modtime up for backends which don't support setting modtime
@@ -377,9 +384,11 @@ func (f *File) ModTime() (modTime time.Time) {
 	// Note that we only cache modtime values that we have returned to the OS
 	// if we haven't returned a value to the OS then we can change it
 	defer func() {
-		if f.d.f.Precision() == fs.ModTimeNotSupported && (virtualModTime == nil || !virtualModTime.Equal(modTime)) {
+		if d.f.Precision() == fs.ModTimeNotSupported && (virtualModTime == nil || !virtualModTime.Equal(modTime)) {
+			f.mu.Lock()
 			f.virtualModTime = &modTime
-			fs.Debugf(f._path(), "Set virtual modtime to %v", f.virtualModTime)
+			f.mu.Unlock()
+			fs.Debugf(filePath, "Set virtual modtime to %v", modTime)
 		}
 	}()
 
@@ -387,22 +396,22 @@ func (f *File) ModTime() (modTime time.Time) {
 		return d.ModTime()
 	}
 	// Read the modtime from a dirty item if it exists
-	if f.d.vfs.Opt.CacheMode >= vfscommon.CacheModeMinimal {
-		if item := f.d.vfs.cache.DirtyItem(f._cachePath()); item != nil {
+	if d.vfs.Opt.CacheMode >= vfscommon.CacheModeMinimal {
+		if item := d.vfs.cache.DirtyItem(cachePath); item != nil {
 			modTime, err := item.GetModTime()
 			if err != nil {
-				fs.Errorf(f._path(), "ModTime: Item GetModTime failed: %v", err)
+				fs.Errorf(filePath, "ModTime: Item GetModTime failed: %v", err)
 			} else {
-				return f._roundModTime(modTime)
+				return d.roundModTime(modTime)
 			}
 		}
 	}
 	if !pendingModTime.IsZero() {
-		return f._roundModTime(pendingModTime)
+		return d.roundModTime(pendingModTime)
 	}
 	if virtualModTime != nil && !virtualModTime.IsZero() {
-		fs.Debugf(f._path(), "Returning virtual modtime %v", f.virtualModTime)
-		return f._roundModTime(*virtualModTime)
+		fs.Debugf(filePath, "Returning virtual modtime %v", virtualModTime)
+		return d.roundModTime(*virtualModTime)
 	}
 	if o == nil {
 		return time.Now()
