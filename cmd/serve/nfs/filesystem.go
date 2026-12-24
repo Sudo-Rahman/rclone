@@ -46,6 +46,22 @@ func setSys(fi os.FileInfo) {
 type FS struct {
 	vfs  *vfs.VFS
 	root string // absolute path within the VFS this FS is rooted at; empty means VFS root
+
+	// handles, if set, follows the files that are renamed and keeps them
+	// from being read meanwhile.
+	handles *memoryHandler
+}
+
+// readFile is a file which tells when it isn't read any more.
+type readFile struct {
+	billy.File
+	done func()
+}
+
+// Close closes the file
+func (f *readFile) Close() error {
+	defer f.done()
+	return f.File.Close()
 }
 
 // fullPath returns the absolute path within the VFS for name, which is
@@ -60,7 +76,7 @@ func (f *FS) fullPath(name string) string {
 // subFS returns a new *FS rooted at root within the VFS. root must already
 // be a cleaned absolute path that the caller has validated as a directory.
 func (f *FS) subFS(root string) *FS {
-	return &FS{vfs: f.vfs, root: root}
+	return &FS{vfs: f.vfs, root: root, handles: f.handles}
 }
 
 // ReadDir implements read dir
@@ -88,7 +104,16 @@ func (f *FS) Create(filename string) (node billy.File, err error) {
 func (f *FS) Open(filename string) (node billy.File, err error) {
 	filename = f.fullPath(filename)
 	defer log.Trace(filename, "")("%v, err=%v", &node, &err)
-	return f.vfs.Open(filename)
+	if f.handles == nil {
+		return f.vfs.Open(filename)
+	}
+	done := f.handles.startRead(filename)
+	file, err := f.vfs.Open(filename)
+	if err != nil {
+		done()
+		return nil, err
+	}
+	return &readFile{File: file, done: done}, nil
 }
 
 // OpenFile opens a file
@@ -115,7 +140,11 @@ func (f *FS) Rename(oldpath, newpath string) (err error) {
 	oldpath = f.fullPath(oldpath)
 	newpath = f.fullPath(newpath)
 	defer log.Trace(oldpath, "newpath=%q", newpath)("err=%v", &err)
-	return f.vfs.Rename(oldpath, newpath)
+	rename := func() error { return f.vfs.Rename(oldpath, newpath) }
+	if f.handles == nil {
+		return rename()
+	}
+	return f.handles.Rename(oldpath, newpath, rename)
 }
 
 // Remove deletes a file

@@ -1,3 +1,5 @@
+// Modified from github.com/willscott/go-nfs v0.1.0, see the history of this file.
+
 package nfs
 
 import (
@@ -57,9 +59,14 @@ func startTestServer(t *testing.T, s *Server) net.Conn {
 // sendCall writes an RPC call with AUTH_NONE credentials and no arguments.
 func sendCall(t *testing.T, c net.Conn, xid, proc uint32) {
 	t.Helper()
+	sendProgramCall(t, c, xid, testProgram, proc)
+}
+
+func sendProgramCall(t *testing.T, c net.Conn, xid, program, proc uint32) {
+	t.Helper()
 	fields := []uint32{
 		xid, 0, 2, // xid, CALL, RPC version 2
-		testProgram, 3, proc, // RegisterMessageHandler serves every version
+		program, 3, proc, // RegisterMessageHandler serves every version
 		0, 0, // credential: AUTH_NONE, empty
 		0, 0, // verifier: AUTH_NONE, empty
 	}
@@ -122,6 +129,31 @@ func TestDefaultHandlesRequestsInOrder(t *testing.T) {
 	// Without ConcurrentHandlers, the fast request waits behind the slow one.
 	if xid, ok := readReplyXID(t, c, 300*time.Millisecond); ok {
 		t.Fatalf("got reply %d while request 1 was blocked; want requests handled in order", xid)
+	}
+	close(release)
+	for _, want := range []uint32{1, 2} {
+		if xid, ok := readReplyXID(t, c, 5*time.Second); !ok || xid != want {
+			t.Fatalf("reply: xid %d (received %v), want %d", xid, ok, want)
+		}
+	}
+}
+
+// With OrderChanges, only what reads the filesystem overtakes a slow request.
+func TestOrderChangesKeepsTheOrderOfChanges(t *testing.T) {
+	release := make(chan struct{})
+	releaseSlow <- release
+	c := startTestServer(t, &Server{ConcurrentHandlers: 4, OrderChanges: true})
+
+	// Nothing says the test program only reads, so it counts as changes.
+	sendCall(t, c, 1, testProcSlow)
+	sendCall(t, c, 2, testProcFast)
+	sendProgramCall(t, c, 3, nfsServiceID, uint32(NFSProcedureNull))
+
+	if xid, ok := readReplyXID(t, c, 5*time.Second); !ok || xid != 3 {
+		t.Fatalf("first reply: xid %d (received %v), want 3 while request 1 is blocked", xid, ok)
+	}
+	if xid, ok := readReplyXID(t, c, 300*time.Millisecond); ok {
+		t.Fatalf("got reply %d while request 1 was blocked; want changes handled in order", xid)
 	}
 	close(release)
 	for _, want := range []uint32{1, 2} {

@@ -1,3 +1,5 @@
+// Modified from github.com/willscott/go-nfs v0.1.0, see the history of this file.
+
 package nfs
 
 import (
@@ -9,6 +11,7 @@ import (
 	"os"
 	"slices"
 
+	"github.com/go-git/go-billy/v5"
 	"github.com/willscott/go-nfs-client/nfs/xdr"
 )
 
@@ -34,25 +37,11 @@ func onRead(ctx context.Context, w *response, userHandle Handler) error {
 	if err != nil {
 		return &NFSStatusError{NFSStatusInval, err}
 	}
-	fs, path, err := userHandle.FromHandle(obj.Handle)
+	fh, info, fullPath, err := openToRead(userHandle, obj.Handle)
 	if err != nil {
-		return &NFSStatusError{NFSStatusStale, err}
-	}
-
-	fh, err := fs.Open(fs.Join(path...))
-	if err != nil {
-		if os.IsNotExist(err) {
-			return &NFSStatusError{NFSStatusNoEnt, err}
-		}
-		return &NFSStatusError{NFSStatusAccess, err}
+		return err
 	}
 	defer func() { _ = fh.Close() }()
-
-	fullPath := fs.Join(path...)
-	info, err := fs.Stat(fullPath)
-	if err != nil {
-		return &NFSStatusError{NFSStatusAccess, err}
-	}
 	// The reported size only hints at where the file ends: virtual files
 	// report zero and still return data.
 	data, eof, err := readUpTo(fh, obj.Offset, min(uint64(obj.Count), MaxRead), info.Size())
@@ -79,6 +68,41 @@ func onRead(ctx context.Context, w *response, userHandle Handler) error {
 		return &NFSStatusError{NFSStatusServerFault, err}
 	}
 	return nil
+}
+
+// openToRead opens the file of a handle. If the file is renamed meanwhile, by
+// a request handled at the same time, it is looked for again where it went.
+func openToRead(userHandle Handler, handle []byte) (billy.File, os.FileInfo, string, error) {
+	var lastPath []string
+	for {
+		fs, path, err := userHandle.FromHandle(handle)
+		if err != nil {
+			return nil, nil, "", &NFSStatusError{NFSStatusStale, err}
+		}
+		moved := lastPath == nil || !slices.Equal(path, lastPath)
+		lastPath = path
+
+		fullPath := fs.Join(path...)
+		fh, err := fs.Open(fullPath)
+		if err != nil {
+			if os.IsNotExist(err) {
+				if moved {
+					continue
+				}
+				return nil, nil, "", &NFSStatusError{NFSStatusNoEnt, err}
+			}
+			return nil, nil, "", &NFSStatusError{NFSStatusAccess, err}
+		}
+		info, err := fs.Stat(fullPath)
+		if err != nil {
+			_ = fh.Close()
+			if os.IsNotExist(err) && moved {
+				continue
+			}
+			return nil, nil, "", &NFSStatusError{NFSStatusAccess, err}
+		}
+		return fh, info, fullPath, nil
+	}
 }
 
 // readChunk is the first buffer size readUpTo uses when the file's reported

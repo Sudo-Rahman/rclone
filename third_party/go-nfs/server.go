@@ -1,3 +1,5 @@
+// Modified from github.com/willscott/go-nfs v0.1.0, see the history of this file.
+
 package nfs
 
 import (
@@ -23,6 +25,12 @@ type Server struct {
 	// order, as before. A larger value requires the Handler and the
 	// filesystems it returns to be safe for concurrent use.
 	ConcurrentHandlers int
+	// OrderChanges makes a connection with ConcurrentHandlers apply the
+	// requests that may change the filesystem one at a time, in the order
+	// they arrive, while those that only read it are handled concurrently.
+	// It suits a Handler that finds files by path: a write can then not be
+	// overtaken by a rename of its file.
+	OrderChanges bool
 	// EnabledNFSVersions limits the NFS program versions served (3, 4).
 	// Empty serves every registered version.
 	EnabledNFSVersions []uint32

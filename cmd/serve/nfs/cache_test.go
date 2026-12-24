@@ -154,14 +154,13 @@ func TestCache(t *testing.T) {
 			t.Run("CRUD", func(t *testing.T) {
 				testCacheCRUD(t, h, c, "file")
 			})
-			// NB the default caching handler is not thread safe!
+			t.Run("ThrashDifferent", func(t *testing.T) {
+				testCacheThrashDifferent(t, h, c)
+			})
+			t.Run("ThrashSame", func(t *testing.T) {
+				testCacheThrashSame(t, h, c)
+			})
 			if cacheType != cacheMemory {
-				t.Run("ThrashDifferent", func(t *testing.T) {
-					testCacheThrashDifferent(t, h, c)
-				})
-				t.Run("ThrashSame", func(t *testing.T) {
-					testCacheThrashSame(t, h, c)
-				})
 				// Metadata file handles only supported on non memory
 				t.Run("CRUDMetadata", func(t *testing.T) {
 					testCacheCRUD(t, h, c, "file.metadata")

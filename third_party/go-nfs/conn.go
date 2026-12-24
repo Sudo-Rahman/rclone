@@ -1,3 +1,5 @@
+// Modified from github.com/willscott/go-nfs v0.1.0, see the history of this file.
+
 package nfs
 
 import (
@@ -151,10 +153,28 @@ func (c *conn) readSequentially(ctx context.Context) bool {
 func (c *conn) readConcurrently(ctx context.Context, handlers *sync.WaitGroup, limit int) bool {
 	sem := make(chan struct{}, limit)
 	bio := bufio.NewReader(c.Conn)
+	var changes chan *response
+	if c.Server.OrderChanges {
+		changes = make(chan *response, limit)
+		defer close(changes)
+		handlers.Go(func() {
+			for w := range changes {
+				c.handleAndReply(ctx, w)
+			}
+		})
+	}
 	for {
 		w, ok, graceful := c.nextRequest(ctx, bio)
 		if !ok {
 			return graceful
+		}
+		if changes != nil && !w.req.onlyReads() {
+			select {
+			case changes <- w:
+				continue
+			case <-ctx.Done():
+				return false
+			}
 		}
 		select {
 		case sem <- struct{}{}:
@@ -163,21 +183,40 @@ func (c *conn) readConcurrently(ctx context.Context, handlers *sync.WaitGroup, l
 		}
 		handlers.Go(func() {
 			defer func() { <-sem }()
-
-			err := c.handle(ctx, w)
-			respErr := w.finish(ctx)
-			if err != nil {
-				Log.Errorf("error handling req: %v", err)
-				// failure to handle at a level needing to close the connection.
-				c.cancel()
-				return
-			}
-			if respErr != nil && respErr != context.Canceled {
-				Log.Errorf("error sending response: %v", respErr)
-				c.cancel()
-			}
+			c.handleAndReply(ctx, w)
 		})
 	}
+}
+
+// handleAndReply handles a request of a connection that handles several at
+// once, and ends the connection if that fails.
+func (c *conn) handleAndReply(ctx context.Context, w *response) {
+	err := c.handle(ctx, w)
+	respErr := w.finish(ctx)
+	if err != nil {
+		Log.Errorf("error handling req: %v", err)
+		// failure to handle at a level needing to close the connection.
+		c.cancel()
+		return
+	}
+	if respErr != nil && respErr != context.Canceled {
+		Log.Errorf("error sending response: %v", respErr)
+		c.cancel()
+	}
+}
+
+// onlyReads reports whether a request leaves the filesystem as it is.
+func (r *request) onlyReads() bool {
+	if r.Prog != nfsServiceID || r.Vers == nfs4Version {
+		return false
+	}
+	switch NFSProcedure(r.Proc) {
+	case NFSProcedureNull, NFSProcedureGetAttr, NFSProcedureLookup, NFSProcedureAccess,
+		NFSProcedureReadlink, NFSProcedureRead, NFSProcedureReadDir, NFSProcedureReadDirPlus,
+		NFSProcedureFSStat, NFSProcedureFSInfo, NFSProcedurePathConf:
+		return true
+	}
+	return false
 }
 
 // nextRequest reads the header of the next request. When there is none, ok
