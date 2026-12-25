@@ -240,15 +240,17 @@ func NewFs(ctx context.Context, name, root string, m configmap.Mapper) (outFs fs
 		DirModTimeUpdatesOnWrite: true,
 		PartialUploads:           true,
 	}).Fill(ctx, f)
-	canMove, slowHash := true, false
+	canMove, slowHash := false, false
 	for _, u := range f.upstreams {
 		features = features.Mask(ctx, u.f) // Mask all upstream fs
-		if !operations.CanServerSideMove(u.f) {
-			canMove = false
+		if operations.CanServerSideMove(u.f) {
+			canMove = true
 		}
 		slowHash = slowHash || u.f.Features().SlowHash
 	}
-	// We can move if all remotes support Move or Copy
+	// We can move if any remote supports Move or Copy. Move returns
+	// fs.ErrorCantMove for the others, so that one upstream without them
+	// doesn't stop the files of all the others being renamed.
 	if canMove {
 		features.Move = f.Move
 	}
@@ -506,6 +508,18 @@ func (f *Fs) Purge(ctx context.Context, dir string) error {
 	return u.purge(ctx, uRemote)
 }
 
+// canServerSide returns whether dst may be asked to copy or move what is on
+// src itself.
+//
+// A backend trusts that the objects it is given are its own, so this needs the
+// same rules as between any two remotes: without them two crypts would exchange
+// data encrypted with different keys, and two servers would look for the path of
+// one on the other.
+func canServerSide(src, dst *upstream) bool {
+	return operations.SameConfig(src.f, dst.f) ||
+		(operations.SameRemoteType(src.f, dst.f) && dst.f.Features().ServerSideAcrossConfigs)
+}
+
 // Copy src to this remote using server-side copy operations.
 //
 // This is stored with the remote path given.
@@ -528,7 +542,7 @@ func (f *Fs) Copy(ctx context.Context, src fs.Object, remote string) (fs.Object,
 	}
 
 	do := dstU.f.Features().Copy
-	if do == nil {
+	if do == nil || !canServerSide(srcObj.u, dstU) {
 		return nil, fs.ErrorCantCopy
 	}
 
@@ -559,6 +573,10 @@ func (f *Fs) Move(ctx context.Context, src fs.Object, remote string) (fs.Object,
 	dstU, dstRemote, err := f.findUpstream(remote)
 	if err != nil {
 		return nil, err
+	}
+
+	if !canServerSide(srcObj.u, dstU) {
+		return nil, fs.ErrorCantMove
 	}
 
 	do := dstU.f.Features().Move
@@ -614,7 +632,7 @@ func (f *Fs) DirMove(ctx context.Context, src fs.Fs, srcRemote, dstRemote string
 	}
 
 	do := dstU.f.Features().DirMove
-	if do == nil {
+	if do == nil || !canServerSide(srcU, dstU) {
 		return fs.ErrorCantDirMove
 	}
 
