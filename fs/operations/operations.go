@@ -441,6 +441,13 @@ func move(ctx context.Context, fdst fs.Fs, dst fs.Object, remote string, src fs.
 		// nothing to do, and copying an object onto itself then deleting the source would delete it
 		return src, nil
 	}
+	if dst != nil && !SameObject(src, dst) && SameObject(fs.UnWrapObject(src), fs.UnWrapObject(dst)) {
+		// Two paths of a wrapping remote lead to one file, so deleting dst would delete src
+		if strings.EqualFold(src.Remote(), remote) {
+			return MoveCaseInsensitive(ctx, fdst, fdst, origRemote, src.Remote(), false, src)
+		}
+		return nil, fmt.Errorf("can't move %q to %q: they are the same file", src.Remote(), remote)
+	}
 	ci := fs.GetConfig(ctx)
 	newDst = dst
 	if ci.DryRun && dst != nil && SameObject(src, dst) && src.Remote() == transform.Path(ctx, dst.Remote(), false) {

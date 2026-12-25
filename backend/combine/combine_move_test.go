@@ -103,3 +103,38 @@ func TestMoveBesideAnUpstreamWithoutMove(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "file", read(t, f, "dir/renamed.txt"))
 }
+
+// Two upstreams can show the same directory.
+func TestMoveOntoTheSameFileKeepsIt(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "docs"), 0700))
+	f := newCombine(t, "TestCombineViews", "home="+filepath.ToSlash(dir)+" docs="+filepath.ToSlash(dir)+"/docs")
+	src := put(t, f, "home/docs/file.txt", "file")
+	dst, err := f.NewObject(ctx, "docs/file.txt")
+	require.NoError(t, err)
+
+	_, err = operations.Move(ctx, f, dst, "docs/file.txt", src)
+	assert.Error(t, err)
+	assert.Equal(t, "file", read(t, f, "home/docs/file.txt"))
+}
+
+// The combine is only case insensitive when all its upstreams are.
+func TestChangeOfCaseBesideACaseSensitiveUpstream(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	f := newCombine(t, "TestCombineCase", "dir="+filepath.ToSlash(dir)+" web=:http,no_head,url='http://127.0.0.1:1/':")
+	src := put(t, f, "dir/File.txt", "file")
+	dst, err := f.NewObject(ctx, "dir/file.txt")
+	if err != nil {
+		t.Skip("the local file system is case sensitive")
+	}
+
+	_, err = operations.Move(ctx, f, dst, "dir/file.txt", src)
+	require.NoError(t, err)
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	assert.Equal(t, "file.txt", entries[0].Name())
+	assert.Equal(t, "file", read(t, f, "dir/file.txt"))
+}
