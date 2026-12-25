@@ -479,6 +479,8 @@ func move(ctx context.Context, fdst fs.Fs, dst fs.Object, remote string, src fs.
 				if err != nil {
 					return newDst, err
 				}
+				// Gone, so falling back to a copy must not update it
+				dst = nil
 			} else if src.Remote() == remote {
 				return newDst, nil
 			} else if needsMoveCaseInsensitive(fdst, fdst, remote, src.Remote(), false) {
