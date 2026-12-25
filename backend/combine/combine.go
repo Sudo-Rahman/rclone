@@ -1117,6 +1117,11 @@ func (o *Object) String() string {
 	return o.Remote()
 }
 
+// Update the object with the contents of in, under its path on the upstream
+func (o *Object) Update(ctx context.Context, in io.Reader, src fs.ObjectInfo, options ...fs.OpenOption) error {
+	return o.Object.Update(ctx, in, fs.NewOverrideRemote(src, o.Object.Remote()), options...)
+}
+
 // Remote returns the remote path
 func (o *Object) Remote() string {
 	newPath, err := o.u.pathAdjustment.do(o.Object.String())

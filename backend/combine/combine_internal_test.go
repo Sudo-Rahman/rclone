@@ -1,10 +1,16 @@
 package combine
 
 import (
+	"context"
 	"fmt"
+	"io"
 	"testing"
+	"time"
 
+	"github.com/rclone/rclone/fs"
+	"github.com/rclone/rclone/fs/object"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestAdjustmentDo(t *testing.T) {
@@ -91,4 +97,25 @@ func TestAdjustmentUndo(t *testing.T) {
 		assert.Equal(t, test.want, got, what)
 	}
 
+}
+
+// updateRecorder records the remote its Update is given.
+type updateRecorder struct {
+	fs.Object
+	remote string
+}
+
+func (o *updateRecorder) Remote() string { return "dir/file.txt" }
+
+func (o *updateRecorder) Update(ctx context.Context, in io.Reader, src fs.ObjectInfo, options ...fs.OpenOption) error {
+	o.remote = src.Remote()
+	return nil
+}
+
+// Multipart uploads take the path to write to from src.
+func TestUpdateUsesTheUpstreamPath(t *testing.T) {
+	recorder := &updateRecorder{}
+	src := object.NewStaticObjectInfo("upstream/dir/file.txt", time.Now(), 0, true, nil, nil)
+	require.NoError(t, (&Object{Object: recorder}).Update(context.Background(), nil, src))
+	assert.Equal(t, "dir/file.txt", recorder.remote)
 }
