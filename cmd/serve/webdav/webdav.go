@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/xml"
 	"fmt"
+	"io"
 	"mime"
 	"net"
 	"net/http"
@@ -662,6 +663,20 @@ type Handle struct {
 	vfs.Handle
 	w   *WebDAV
 	ctx context.Context
+}
+
+// ReadFrom stores an upload, as io.Copy asks when it can.
+//
+// An upload cut short must not be stored as if it were complete, which is what
+// closing the handle would do.
+func (h Handle) ReadFrom(in io.Reader) (n int64, err error) {
+	n, err = io.Copy(struct{ io.Writer }{h.Handle}, in)
+	if err != nil {
+		if aborter, ok := h.Handle.(interface{ CloseWithError(error) error }); ok {
+			_ = aborter.CloseWithError(err)
+		}
+	}
+	return n, err
 }
 
 // Readdir reads directory entries from the handle
